@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
+await import('./questions.js');
+const QUESTION_BANK = globalThis.QUESTION_BANK;
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const rooms = new Map();
@@ -14,6 +16,7 @@ const randomCode = () => crypto.randomBytes(3).toString('hex').slice(0, 5).toUpp
 const resources = ['oil', 'gas', 'gold', 'iron'];
 const resourceNames = { oil: 'النفط', gas: 'الغاز', gold: 'الذهب', iron: 'الحديد' };
 const randomBetween = (min, max, step = 1) => min + crypto.randomInt(Math.floor((max - min) / step) + 1) * step;
+const TEST_FAST = process.env.OIL_TEST_FAST === '1';
 const ships = [
   { id: 'energy', name: 'ناقلة الطاقة', need: { oil: 45, gas: 22, gold: 8, iron: 12 } },
   { id: 'treasure', name: 'سفينة الكنوز', need: { oil: 22, gas: 15, gold: 25, iron: 12 } },
@@ -39,10 +42,7 @@ const lands = [
   { name: 'ساحل الدانة', description: 'آخر الأراضي المعروضة، وميناؤها مناسب لتجميع الحمولة.' }
 ];
 
-const challengeNames = {
-  barrels: 'صيد البراميل', pipes: 'أنبوب النفط', balance: 'توازن السفينة',
-  crane: 'رافعة الميناء', vault: 'الخزنة السرية', sorting: 'فرز الشحنات'
-};
+const challengeNames = { cargoSort:'محطات الموارد', pipeline:'شبكة الأنابيب', theft:'سرقة الميناء' };
 
 function newPlayer(name, bot = false) {
   return {
@@ -51,6 +51,7 @@ function newPlayer(name, bot = false) {
     ship: null, shipNeed: null, mission: null, missionDone: false, missionRead: false, missionAssignedRound: 1, phaseDone: false,
     challengeWins: 0, deals: 0, connected: true, readyAt: null,
     challengeAnswer: null, challengeSuccess: false, challengeTime: null, challengeReward: 0, challengeRank: null,
+    question: null, questionDone: false, questionCorrect: false, questionReward: 0,
     land: null, landIndex: null, landPrice: 0, lands: [], loot: null, auctionSeen: false, lastBox: null
   };
 }
@@ -59,11 +60,11 @@ function createRoom() {
   let code = randomCode();
   while (rooms.has(code)) code = randomCode();
   const room = {
-    code, hostToken: token(), phase: 'lobby', round: 1, difficulty: 'easy', players: [], createdAt: Date.now(), deadline: 0,
+    code, hostToken: token(), phase: 'lobby', round: 1, difficulty: 'easy', activityMode: 'challenge', players: [], createdAt: Date.now(), deadline: 0,
     prices: { oil: randomBetween(500, 800, 25), gas: randomBetween(650, 1050, 25), gold: randomBetween(1500, 2300, 50), iron: randomBetween(800, 1250, 25) },
     stockPrices: { oil: randomBetween(180, 340, 10), gas: randomBetween(220, 400, 10), gold: randomBetween(380, 650, 10), iron: randomBetween(250, 480, 10) },
     lastChanges: { oil: Number((Math.random() * 30 - 15).toFixed(1)), gas: Number((Math.random() * 30 - 15).toFixed(1)), gold: Number((Math.random() * 30 - 15).toFixed(1)), iron: Number((Math.random() * 30 - 15).toFixed(1)) },
-    auction: null, challenge: null, trades: [], news: [], winner: null, message: 'بانتظار انضمام القباطنة'
+    auction: null, challenge: null, usedQuestionIds: [], interlude: null, trades: [], news: [], winner: null, message: 'بانتظار انضمام القباطنة'
   };
   rooms.set(code, room);
   return room;
@@ -73,6 +74,20 @@ function setPhase(room, name, seconds, message) {
   room.phase = name;
   room.deadline = seconds ? Date.now() + seconds * 1000 : 0;
   if (message) room.message = message;
+}
+function announce(room,target,title,subtitle='استعدوا جميعًا؛ تبدأ المرحلة تلقائيًا بعد لحظات'){
+  room.interlude={target,title,subtitle};
+  setPhase(room,'interlude',TEST_FAST ? .08 : 3,title);
+}
+function launchAnnounced(room){
+  const target=room.interlude?.target;room.interlude=null;
+  if(target==='auction')return startAuction(room);
+  if(target==='mission')return startMission(room);
+  if(target==='activity')return room.activityMode==='questions'?startQuestions(room):startChallenge(room);
+  if(target==='market')return startMarket(room);
+  if(target==='stocks')return startStocks(room);
+  if(target==='news')return startNews(room);
+  if(target==='nextRound')return nextRound(room);
 }
 function playerById(room, id) { return room.players.find(player => player.id === id); }
 function all(room, predicate) { return room.players.length > 0 && room.players.every(predicate); }
@@ -118,7 +133,7 @@ function startAuction(room) {
       room.auction.offers.push({ playerId: player.id, amount, landIndex, at: Date.now() + crypto.randomInt(1000) });
     }
   });
-  setPhase(room, 'auction', 30, 'أمامكم 30 ثانية لتوزيع عروضكم على الأراضي الست');
+  setPhase(room, 'auction', TEST_FAST ? .15 : 30, 'أمامكم 30 ثانية لتوزيع عروضكم على الأراضي الست');
 }
 function grantLand(room, player, landIndex, amount) {
   const land = lands[landIndex];
@@ -148,12 +163,11 @@ function startMission(room) {
 }
 
 function makeChallenge() {
-  const type = Object.keys(challengeNames)[crypto.randomInt(6)];
-  if(type==='vault') return {type,title:challengeNames[type],sequence:Array.from({length:5},()=>1+crypto.randomInt(4))};
-  if(type==='pipes') return {type,title:challengeNames[type],rotations:Array.from({length:9},()=>crypto.randomInt(4))};
-  if(type==='balance') return {type,title:challengeNames[type],weights:[1,2,3,4,5,5].sort(()=>Math.random()-.5)};
-  if(type==='sorting') return {type,title:challengeNames[type],items:Array.from({length:10},()=>resources[crypto.randomInt(resources.length)])};
-  return {type,title:challengeNames[type],seed:crypto.randomInt(100000)};
+  const type=Object.keys(challengeNames)[crypto.randomInt(3)];
+  if(type==='cargoSort')return {type,title:challengeNames[type],items:Array.from({length:12},()=>resources[crypto.randomInt(resources.length)])};
+  if(type==='pipeline'){const solution=[0,0,1,2,1,1,0,2,3,0,3,2,0,0,0,0];return {type,title:challengeNames[type],rotations:solution.map(v=>(v+1+crypto.randomInt(3))%4),solution,shapes:['━','━','┓','┏','┗','┓','┃','┃','┏','┛','┃','┃','┗','━','━','━']};}
+  const scene=['مرساة','برميل نفط','خوذة','بوصلة','حبل','فانوس','صندوق','مفتاح','عجلة قيادة','منظار','سمكة','قارورة'];
+  return {type,title:challengeNames[type],scene,missing:scene[crypto.randomInt(scene.length)]};
 }
 function startChallenge(room) {
   room.challenge = makeChallenge();
@@ -179,6 +193,13 @@ function finishChallenge(room) {
   room.players.forEach(player => { player.phaseDone=!!player.bot; });
   setPhase(room,'challengeResult',0,'ظهرت نتائج تحدي الميناء؛ اضغط «جاهز» بعد مشاهدة ترتيبك');
 }
+function pickQuestion(room,level){let pool=(QUESTION_BANK[level]||[]).filter(q=>!room.usedQuestionIds.includes(q.id));if(!pool.length){room.usedQuestionIds=room.usedQuestionIds.filter(id=>!(QUESTION_BANK[level]||[]).some(q=>q.id===id));pool=QUESTION_BANK[level]||[]}const q=pool[crypto.randomInt(pool.length)];room.usedQuestionIds.push(q.id);return q}
+function startQuestions(room){
+  room.players.forEach(player=>{player.question=null;player.questionDone=false;player.questionCorrect=false;player.questionReward=0;player.phaseDone=false});
+  room.players.filter(player=>player.bot).forEach(player=>{const levels=['easy','medium','hard'],level=levels[crypto.randomInt(3)],q=pickQuestion(room,level),correct=Math.random()<(level==='easy'?.82:level==='medium'?.67:.5);player.question={...q,level};player.questionDone=true;player.questionCorrect=correct;player.questionReward=correct?({easy:1000,medium:3000,hard:5000}[level]):0;player.cash+=player.questionReward;if(correct)player.challengeWins++});
+  setPhase(room,'questions',60,'اختر سؤالًا سهلًا أو متوسطًا أو صعبًا وأجب قبل انتهاء الوقت');
+}
+function finishQuestions(room){room.players.forEach(player=>{if(!player.questionDone)player.questionDone=true;player.phaseDone=!!player.bot});setPhase(room,'questionResult',0,'ظهرت نتائج جولة الأسئلة؛ اضغط «جاهز» بعد مراجعة نتيجتك')}
 function startMarket(room) {
   room.trades = [];
   resetDone(room);
@@ -210,7 +231,7 @@ function nextRound(room) {
     player.readyAt = null; player.phaseDone = false; player.missionRead = false;
   });
   if ((room.round - 1) % 2 === 0) assignMissions(room);
-  startAuction(room);
+  announce(room,'auction','جولة المزاد','ست أراضٍ جديدة وعروض سرية لمدة 30 ثانية');
 }
 
 function isShipComplete(player) {
@@ -261,26 +282,29 @@ function keepBotsReady(room) {
       player.challengeSuccess = success;
       player.challengeTime = 4500 + crypto.randomInt(15000);
     }
-    if (['challengeResult', 'market', 'stocks', 'news'].includes(room.phase)) player.phaseDone = true;
+    if (['challengeResult','questionResult','market','stocks','news'].includes(room.phase)) player.phaseDone = true;
   }
-  if (room.phase === 'ship' && all(room, player => !!player.ship)) return startAuction(room);
-  if (room.phase === 'auctionResult' && all(room, player => player.auctionSeen)) return startMission(room);
-  if (room.phase === 'mission' && all(room, player => player.missionRead)) return startChallenge(room);
+  if (room.phase === 'ship' && all(room, player => !!player.ship)) return announce(room,'auction','جولة المزاد','ست أراضٍ جديدة وعروض سرية لمدة 30 ثانية');
+  if (room.phase === 'auctionResult' && all(room, player => player.auctionSeen)) return announce(room,'mission','جولة المهمة السرية','اقرأ مهمتك جيدًا ثم أعلن جاهزيتك');
+  if (room.phase === 'mission' && all(room, player => player.missionRead)) return announce(room,'activity',room.activityMode==='questions'?'جولة الأسئلة':'جولة تحدي الميناء',room.activityMode==='questions'?'اختر مستوى السؤال واربح حتى 5,000 ريال':'استعد للعبة قصيرة تجمع السرعة والدقة');
   if (room.phase === 'challenge' && all(room, player => player.challengeAnswer !== null)) return finishChallenge(room);
-  if (room.phase === 'challengeResult' && all(room, player => player.phaseDone)) return startMarket(room);
-  if (room.phase === 'market' && all(room, player => player.phaseDone)) return startStocks(room);
-  if (room.phase === 'stocks' && all(room, player => player.phaseDone)) return startNews(room);
-  if (room.phase === 'news' && all(room, player => player.phaseDone)) return nextRound(room);
+  if (room.phase === 'questions' && all(room, player => player.questionDone)) return finishQuestions(room);
+  if (['challengeResult','questionResult'].includes(room.phase) && all(room, player => player.phaseDone)) return announce(room,'market','وقت السوق','اشترِ وبِع وقايض قبل إغلاق السوق');
+  if (room.phase === 'market' && all(room, player => player.phaseDone)) return announce(room,'stocks','وقت سوق الأسهم','راقب الحركة واستثمر أموالك بحذر');
+  if (room.phase === 'stocks' && all(room, player => player.phaseDone)) return announce(room,'news','نشرة أرض النفط','ملخص الجولة وتحركات الأسواق');
+  if (room.phase === 'news' && all(room, player => player.phaseDone)) return announce(room,'nextRound',`الجولة ${room.round+1}`,'تبدأ الجولة الجديدة بمزاد أراضٍ جديد');
 }
 
 function tick(room) {
   keepBotsReady(room);
   if (!room.deadline || Date.now() < room.deadline) return;
+  if(room.phase==='interlude')return launchAnnounced(room);
   if (room.phase === 'ship') return;
   if (room.phase === 'auction') return finishAuction(room);
   if (room.phase === 'auctionResult') return;
   if (room.phase === 'mission') return;
   if (room.phase === 'challenge') return finishChallenge(room);
+  if (room.phase === 'questions') return finishQuestions(room);
   if (room.phase === 'market' || room.phase === 'stocks') return;
 }
 
@@ -289,7 +313,7 @@ function publicPlayer(player) {
     id: player.id, name: player.name, bot: player.bot, connected: player.connected,
     shipChosen: !!player.ship, hasLand: player.lands.length > 0, land: player.land, landCount: player.lands.length,
     auctionSeen: !!player.auctionSeen,
-    missionRead: !!player.missionRead, challengeDone: player.challengeAnswer !== null,
+    missionRead: !!player.missionRead, challengeDone: player.challengeAnswer !== null, questionDone:!!player.questionDone,
     stageDone: !!player.phaseDone, ready: !!player.readyAt
   };
 }
@@ -305,6 +329,7 @@ function view(room, accessToken) {
     shipComplete: isShipComplete(player), lastBox: player.lastBox,
     challengeDone: player.challengeAnswer !== null, challengeSuccess: player.challengeSuccess,
     challengeTime: player.challengeTime, challengeReward: player.challengeReward, challengeRank: player.challengeRank,
+    question:player.question,questionDone:player.questionDone,questionCorrect:player.questionCorrect,questionReward:player.questionReward,
     stageDone: player.phaseDone,
     incomingTrades: room.trades.filter(trade => trade.to === player.id && trade.status === 'pending'),
     outgoingTrades: room.trades.filter(trade => trade.from === player.id && trade.status === 'pending')
@@ -322,10 +347,10 @@ function view(room, accessToken) {
     return { id: item.id, name: item.name, ship: ship?.name, res: item.res, need, progress: totalNeed ? Math.round(loaded / totalNeed * 100) : 0 };
   }).sort((a, b) => b.progress - a.progress) : [];
   return {
-    code: room.code, host, phase: room.phase, round: room.round, deadline: room.deadline,
+    code: room.code, host, phase: room.phase, round: room.round, deadline: room.deadline, activityMode:room.activityMode, interlude:room.interlude,
     message: room.message, players: room.players.map(publicPlayer), prices: room.prices,
     stockPrices: room.stockPrices, lastChanges: room.lastChanges, ships: shipOptions(room), difficulty: room.difficulty, auction,
-    challenge: room.challenge ? { ...room.challenge } : null,
+    challenge: room.challenge ? { ...room.challenge } : null, usedQuestionIds:room.usedQuestionIds,
     news: room.news.slice(-8), winner: room.winner, finalStandings, me,
   };
 }
@@ -353,6 +378,7 @@ async function gameApi(req, res) {
     const name = clean(body.name);
     if (!name) return send(res, 400, { error: 'اكتب اسم القبطان' });
     const room = createRoom();
+    room.activityMode=body.mode==='questions'?'questions':'challenge';
     const creator = newPlayer(name);
     room.hostToken = creator.token;
     room.players.push(creator);
@@ -361,6 +387,7 @@ async function gameApi(req, res) {
   if (action === 'demo') {
     const room = createRoom();
     room.difficulty = body.difficulty === 'hard' ? 'hard' : 'easy';
+    room.activityMode = body.mode === 'questions' ? 'questions' : 'challenge';
     const human = newPlayer('القبطان التجريبي');
     room.hostToken = human.token;
     room.players.push(human, newPlayer('القبطان شاهين', true), newPlayer('القبطان نوخذة', true), newPlayer('القبطان مرجان', true));
@@ -398,6 +425,12 @@ async function gameApi(req, res) {
     room.message = room.difficulty === 'hard' ? 'تم اختيار المستوى الصعب: متطلبات البواخر مضاعفة' : 'تم اختيار المستوى السهل: متطلبات البواخر الأساسية';
     return send(res, 200, view(room, accessToken));
   }
+  if(action==='setActivityMode'){
+    if(!host||room.phase!=='lobby')return send(res,403,{error:'اختيار نوع الجولة متاح للمضيف قبل البدء فقط'});
+    room.activityMode=body.mode==='questions'?'questions':'challenge';
+    room.message=room.activityMode==='questions'?'تم اختيار الأسئلة بدل التحديات':'تم اختيار تحديات الميناء';
+    return send(res,200,view(room,accessToken));
+  }
   if (action === 'advance') {
     return send(res, 403, { error: 'لا يمكن تجاوز المراحل؛ انتظر جاهزية الجميع أو انتهاء الوقت' });
   }
@@ -406,7 +439,7 @@ async function gameApi(req, res) {
   if (action === 'chooseShip') {
     if (room.phase !== 'ship' || player.ship || !ships.some(ship => ship.id === body.ship)) return send(res, 409, { error: 'اختيار الباخرة غير متاح' });
     assignShip(room, player, body.ship);
-    if (all(room, item => !!item.ship)) startAuction(room);
+    if (all(room, item => !!item.ship)) announce(room,'auction','جولة المزاد','ست أراضٍ جديدة وعروض سرية لمدة 30 ثانية');
   } else if (action === 'bid') {
     if (room.phase !== 'auction') return send(res, 409, { error: 'المزاد مغلق الآن' });
     const landIndex = Math.floor(Number(body.landIndex));
@@ -421,28 +454,37 @@ async function gameApi(req, res) {
   } else if (action === 'auctionSeen') {
     if (room.phase !== 'auctionResult') return send(res, 409, { error: 'نتائج المزاد غير متاحة الآن' });
     player.auctionSeen = true;
-    if (all(room, item => item.auctionSeen)) startMission(room);
+    if (all(room, item => item.auctionSeen)) announce(room,'mission','جولة المهمة السرية','اقرأ مهمتك جيدًا ثم أعلن جاهزيتك');
   } else if (action === 'missionRead') {
     if (room.phase !== 'mission') return send(res, 409, { error: 'مرحلة المهمة انتهت' });
     player.missionRead = true;
-    if (all(room, item => item.missionRead)) startChallenge(room);
+    if (all(room, item => item.missionRead)) announce(room,'activity',room.activityMode==='questions'?'جولة الأسئلة':'جولة تحدي الميناء',room.activityMode==='questions'?'اختر مستوى السؤال واربح حتى 5,000 ريال':'استعد للعبة قصيرة تجمع السرعة والدقة');
   } else if (action === 'submitChallenge') {
     if (room.phase !== 'challenge' || player.challengeAnswer !== null) return send(res, 409, { error: 'انتهى تحديك' });
     player.challengeAnswer=1;
     player.challengeSuccess=body.success===true;
     player.challengeTime=Math.max(1,Math.min(30000,Math.floor(Number(body.duration)||30000)));
     if(all(room,item=>item.challengeAnswer!==null)) finishChallenge(room);
+  } else if(action==='chooseQuestion'){
+    if(room.phase!=='questions'||player.questionDone||player.question)return send(res,409,{error:'اختيار السؤال غير متاح'});
+    const level=['easy','medium','hard'].includes(body.level)?body.level:null;if(!level)return send(res,400,{error:'اختر مستوى صحيحًا'});
+    player.question={...pickQuestion(room,level),level};
+  } else if(action==='answerQuestion'){
+    if(room.phase!=='questions'||player.questionDone||!player.question)return send(res,409,{error:'الإجابة غير متاحة'});
+    const choice=Math.floor(Number(body.choice)),correct=choice===player.question.c,reward={easy:1000,medium:3000,hard:5000}[player.question.level];
+    player.questionDone=true;player.questionCorrect=correct;player.questionReward=correct?reward:0;if(correct){player.cash+=reward;player.challengeWins++;checkMission(room,player)}
+    if(all(room,item=>item.questionDone))finishQuestions(room);
   } else if (action === 'readyPhase') {
-    if (!['challengeResult','news'].includes(room.phase)) return send(res,409,{error:'لا يوجد زر جاهز في هذه المرحلة'});
+    if (!['challengeResult','questionResult','news'].includes(room.phase)) return send(res,409,{error:'لا يوجد زر جاهز في هذه المرحلة'});
     player.phaseDone=true;
     if(all(room,item=>item.phaseDone)) {
-      if(room.phase==='challengeResult') startMarket(room); else nextRound(room);
+      if(['challengeResult','questionResult'].includes(room.phase))announce(room,'market','وقت السوق','اشترِ وبِع وقايض قبل إغلاق السوق');else announce(room,'nextRound',`الجولة ${room.round+1}`,'تبدأ الجولة الجديدة بمزاد أراضٍ جديد');
     }
   } else if (action === 'finishPhase') {
     if (!['market', 'stocks'].includes(room.phase)) return send(res, 409, { error: 'لا يوجد إنهاء في هذه المرحلة' });
     player.phaseDone = true;
     if (all(room, item => item.phaseDone)) {
-      if (room.phase === 'market') startStocks(room); else startNews(room);
+      if(room.phase==='market')announce(room,'stocks','وقت سوق الأسهم','راقب الحركة واستثمر أموالك بحذر');else announce(room,'news','نشرة أرض النفط','ملخص الجولة وتحركات الأسواق');
     }
   } else if (action === 'marketOrder') {
     if (room.phase !== 'market' || player.phaseDone) return send(res, 409, { error: 'أنهيت دورك في السوق' });

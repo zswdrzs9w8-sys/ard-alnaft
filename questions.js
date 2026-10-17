@@ -66,3 +66,4 @@ const QUESTION_BANK = {
     {id:'h020',q:'في أي منطقة تاريخية نشأت الحضارة السومرية؟',a:['وادي النيل','بلاد الرافدين','بلاد السند','الأناضول'],c:1}
   ]
 };
+globalThis.QUESTION_BANK = QUESTION_BANK;
