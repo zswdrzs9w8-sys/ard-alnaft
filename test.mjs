@@ -23,6 +23,13 @@ try{
   assert.equal(auction.phase,'interlude');
   assert.equal(auction.interlude.target,'auction');
   await call('advance',{code:created.code,token:created.token},403);
+  await wait(120);
+  let playerAuction=await call('state',{code:created.code,token:created.token});
+  assert.equal(playerAuction.phase,'auction');
+  await call('bid',{code:created.code,token:created.token,landIndex:0,amount:300},400);
+  await call('bid',{code:created.code,token:created.token,landIndex:0,amount:200});
+  await call('bid',{code:created.code,token:created.token,landIndex:1,amount:400});
+  await call('bid',{code:created.code,token:created.token,landIndex:2,amount:600},409);
   const demo=await call('demo',{difficulty:'easy'},201);
   assert.equal(demo.state.players.length,4);
   assert.equal(demo.state.difficulty,'easy');
@@ -45,7 +52,8 @@ try{
   await wait(120);
   state=await call('state',{code:demo.code,token:demo.token});
   assert.equal(state.phase,'challenge');
-  assert.ok(['cargoSort','pipeline','theft'].includes(state.challenge.type));
+  assert.ok(['cargoSort','theft'].includes(state.challenge.type));
+  assert.notEqual(state.challenge.type,'pipeline');
   state=await call('submitChallenge',{code:demo.code,token:demo.token,success:true,duration:6200});
   assert.equal(state.phase,'challengeResult');
   assert.equal(typeof state.me.challengeReward,'number');

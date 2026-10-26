@@ -42,7 +42,7 @@ const lands = [
   { name: 'ساحل الدانة', description: 'آخر الأراضي المعروضة، وميناؤها مناسب لتجميع الحمولة.' }
 ];
 
-const challengeNames = { cargoSort:'محطات الموارد', pipeline:'شبكة الأنابيب', theft:'سرقة الميناء' };
+const challengeNames = { cargoSort:'محطات الموارد', theft:'سرقة الميناء' };
 
 function newPlayer(name, bot = false) {
   return {
@@ -125,10 +125,10 @@ function startAuction(room) {
     player.loot = null; player.auctionSeen = false; player.missionRead = false;
   });
   room.players.filter(player => player.bot).forEach(player => {
-    const choices = [...Array(room.auction.lands.length).keys()].sort(() => Math.random() - .5).slice(0, crypto.randomInt(1, 4));
+    const choices = [...Array(room.auction.lands.length).keys()].sort(() => Math.random() - .5).slice(0, crypto.randomInt(1, 3));
     for (const landIndex of choices) {
-      const amount = Math.min(player.cash, 500 * crypto.randomInt(1, 4));
-      if (amount < 500) break;
+      const amount = Math.min(player.cash, 200 * crypto.randomInt(1, 11));
+      if (amount < 200) break;
       player.cash -= amount;
       room.auction.offers.push({ playerId: player.id, amount, landIndex, at: Date.now() + crypto.randomInt(1000) });
     }
@@ -163,9 +163,8 @@ function startMission(room) {
 }
 
 function makeChallenge() {
-  const type=Object.keys(challengeNames)[crypto.randomInt(3)];
+  const types=Object.keys(challengeNames),type=types[crypto.randomInt(types.length)];
   if(type==='cargoSort')return {type,title:challengeNames[type],items:Array.from({length:12},()=>resources[crypto.randomInt(resources.length)])};
-  if(type==='pipeline'){const solution=[0,0,1,2,1,1,0,2,3,0,3,2,0,0,0,0];return {type,title:challengeNames[type],rotations:solution.map(v=>(v+1+crypto.randomInt(3))%4),solution,shapes:['━','━','┓','┏','┗','┓','┃','┃','┏','┛','┃','┃','┗','━','━','━']};}
   const scene=['مرساة','برميل نفط','خوذة','بوصلة','حبل','فانوس','صندوق','مفتاح','عجلة قيادة','منظار','سمكة','قارورة'];
   return {type,title:challengeNames[type],scene,missing:scene[crypto.randomInt(scene.length)]};
 }
@@ -445,8 +444,9 @@ async function gameApi(req, res) {
     const landIndex = Math.floor(Number(body.landIndex));
     if (landIndex < 0 || landIndex >= room.auction.lands.length) return send(res, 400, { error: 'اختر أرضًا صحيحة' });
     if (room.auction.offers.some(offer => offer.playerId === player.id && offer.landIndex === landIndex)) return send(res, 409, { error: 'أكدت عرضك على هذه الأرض بالفعل' });
-    const amount = Math.floor(Number(body.amount) / 500) * 500;
-    if (amount < 500 || amount > player.cash) return send(res, 400, { error: 'العرض يبدأ من 500 ريال ويجب أن يغطيه رصيدك' });
+    if (room.auction.offers.filter(offer => offer.playerId === player.id).length >= 2) return send(res, 409, { error: 'الحد الأعلى عرضان على أرضين فقط في كل مزاد' });
+    const amount = Math.floor(Number(body.amount));
+    if (amount < 200 || amount % 200 !== 0 || amount > player.cash) return send(res, 400, { error: 'العرض يبدأ من 200 ريال ويكون بمضاعفات 200 ويجب أن يغطيه رصيدك' });
     player.cash -= amount;
     const bid = { playerId: player.id, amount, landIndex, at: Date.now() };
     room.auction.offers.push(bid);
