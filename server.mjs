@@ -6,6 +6,17 @@ import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 await import('./questions.js');
 const QUESTION_BANK = globalThis.QUESTION_BANK;
+const questionLevels = ['easy', 'medium', 'hard'];
+const questionIds = new Set(questionLevels.flatMap(level => QUESTION_BANK[level].map(question => question.id)));
+const questionRewards = { easy: 1000, medium: 3000, hard: 5000 };
+const BOX_PRICE = 3000;
+const boxPrizes = [
+  { type: 'empty', text: 'صندوق فارغ', amount: 0, weight: 18 },
+  { type: 'oil', text: '٧ براميل نفط', amount: 7, weight: 26 },
+  { type: 'gas', text: '٥ وحدات غاز', amount: 5, weight: 22 },
+  { type: 'iron', text: '٥ وحدات حديد', amount: 5, weight: 19 },
+  { type: 'gold', text: '٥ قطع ذهب', amount: 5, weight: 15 }
+];
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const rooms = new Map();
@@ -23,10 +34,16 @@ const ships = [
   { id: 'industry', name: 'السفينة الصناعية', need: { oil: 30, gas: 20, gold: 14, iron: 32 } }
 ];
 const missions = [
-  { id: 'scholar', title: 'بطل الميناء', text: 'أنهِ تحدي الميناء بنجاح.', reward: '2,500 ريال + قطعتا ذهب + صندوق عشوائي' },
-  { id: 'broker', title: 'شيخ السوق', text: 'أنجز صفقتين مع القباطنة.', reward: '3,000 ريال + وحدتا غاز + صندوق عشوائي' },
-  { id: 'oilKing', title: 'ملك النفط', text: 'اجمع 18 برميل نفط.', reward: '2,500 ريال + 3 حديد + صندوق عشوائي' },
-  { id: 'investor', title: 'المستثمر الخفي', text: 'امتلك 5 أسهم في وقت واحد.', reward: '3,000 ريال + برميلا نفط + صندوق عشوائي' }
+  { id: 'scholar', title: 'بطل الميناء', text: 'أنهِ تحديًا بنجاح أو أجب عن سؤال إجابة صحيحة.', cash: 2500, cargo: { gold: 2 }, done: p => p.challengeWins >= 1 },
+  { id: 'broker', title: 'شيخ السوق', text: 'أنجز صفقتين مع القباطنة.', cash: 3000, cargo: { gas: 2 }, done: p => p.deals >= 2 },
+  { id: 'oilKing', title: 'ملك النفط', text: 'اجمع 18 برميل نفط.', cash: 2500, cargo: { iron: 3 }, done: p => p.res.oil >= 18 },
+  { id: 'investor', title: 'المستثمر الخفي', text: 'امتلك 5 أسهم في وقت واحد.', cash: 3000, cargo: { oil: 2 }, done: p => Object.values(p.stocks).reduce((sum, value) => sum + value, 0) >= 5 },
+  { id: 'gasCaptain', title: 'قبطان الغاز', text: 'اجمع 12 وحدة غاز.', cash: 3000, cargo: { gold: 2 }, done: p => p.res.gas >= 12 },
+  { id: 'foundry', title: 'صاحب المسبك', text: 'اجمع 15 وحدة حديد.', cash: 2500, cargo: { oil: 3 }, done: p => p.res.iron >= 15 },
+  { id: 'goldHunter', title: 'صائد الذهب', text: 'اجمع 10 قطع ذهب.', cash: 3000, cargo: { gas: 3 }, done: p => p.res.gold >= 10 },
+  { id: 'islander', title: 'تاجر الجزر', text: 'افز بأرضين في مزاد واحد.', cash: 3000, cargo: { iron: 2 }, done: p => p.lands.length >= 2 },
+  { id: 'balanced', title: 'حمولة متوازنة', text: 'احتفظ بخمس وحدات على الأقل من كل مورد.', cash: 3000, cargo: { gold: 2 }, done: p => resources.every(key => p.res[key] >= 5) },
+  { id: 'diversifier', title: 'محفظة متنوعة', text: 'امتلك أسهمًا في ثلاث شركات مختلفة.', cash: 3000, cargo: { gas: 2 }, done: p => resources.filter(key => p.stocks[key] > 0).length >= 3 }
 ];
 const lands = [
   { name: 'صحراء الفجر', description: 'سهول رملية واسعة تشتهر بآبار النفط القريبة من السطح.' },
@@ -39,7 +56,8 @@ const lands = [
   { name: 'خليج اللؤلؤ', description: 'خليج غني بالغاز والذهب ويجذب كبار المستثمرين.' },
   { name: 'هضبة النورس', description: 'مرتفعات ساحلية تحتوي على الحديد ومكامن نفط متوسطة.' },
   { name: 'جزيرة النحاس', description: 'جزيرة صناعية تجمع المعادن مع نقطة شحن استراتيجية.' },
-  { name: 'ساحل الدانة', description: 'آخر الأراضي المعروضة، وميناؤها مناسب لتجميع الحمولة.' }
+  { name: 'ساحل الدانة', description: 'ساحل وميناء مناسب لتجميع الحمولة.' },
+  { name: 'رأس المنارة', description: 'مرفأ خلف رأس صخري يُشرف على حقول بحرية.' }
 ];
 
 const challengeNames = { cargoSort:'محطات الموارد', theft:'سرقة الميناء' };
@@ -52,11 +70,11 @@ function newPlayer(name, bot = false) {
     challengeWins: 0, deals: 0, connected: true, readyAt: null,
     challengeAnswer: null, challengeSuccess: false, challengeTime: null, challengeReward: 0, challengeRank: null,
     question: null, questionDone: false, questionCorrect: false, questionReward: 0,
-    land: null, landIndex: null, landPrice: 0, lands: [], loot: null, auctionSeen: false, lastBox: null
+    land: null, landIndex: null, landPrice: 0, lands: [], loot: null, auctionSeen: false, lastBox: null, rewards: []
   };
 }
 
-function createRoom() {
+function createRoom(history) {
   let code = randomCode();
   while (rooms.has(code)) code = randomCode();
   const room = {
@@ -64,7 +82,7 @@ function createRoom() {
     prices: { oil: randomBetween(500, 800, 25), gas: randomBetween(650, 1050, 25), gold: randomBetween(1500, 2300, 50), iron: randomBetween(800, 1250, 25) },
     stockPrices: { oil: randomBetween(180, 340, 10), gas: randomBetween(220, 400, 10), gold: randomBetween(380, 650, 10), iron: randomBetween(250, 480, 10) },
     lastChanges: { oil: Number((Math.random() * 30 - 15).toFixed(1)), gas: Number((Math.random() * 30 - 15).toFixed(1)), gold: Number((Math.random() * 30 - 15).toFixed(1)), iron: Number((Math.random() * 30 - 15).toFixed(1)) },
-    auction: null, challenge: null, usedQuestionIds: [], interlude: null, trades: [], news: [], winner: null, message: 'بانتظار انضمام القباطنة'
+    auction: null, challenge: null, usedQuestionIds: new Set(), questionHistory: new Set(Array.isArray(history) ? history.filter(id => questionIds.has(id)) : []), interlude: null, trades: [], news: [], winner: null, message: 'بانتظار انضمام القباطنة'
   };
   rooms.set(code, room);
   return room;
@@ -106,7 +124,8 @@ function assignShip(room, player, shipId) {
 function assignMissions(room) {
   const shuffled = [...missions].sort(() => Math.random() - .5);
   room.players.forEach((player, index) => {
-    player.mission = shuffled[index % shuffled.length];
+    const alternatives = shuffled.filter(mission => mission.id !== player.mission?.id);
+    player.mission = alternatives[index % alternatives.length];
     player.missionDone = false;
     player.missionRead = false;
     player.missionAssignedRound = room.round;
@@ -119,7 +138,7 @@ function startGame(room) {
 }
 
 function startAuction(room) {
-  room.auction = { lands: lands.slice(0, 6), offers: [], results: [], resolved: false };
+  room.auction = { lands: lands.slice(0, room.players.length + 2), offers: [], results: [], resolved: false };
   room.players.forEach(player => {
     player.land = null; player.landIndex = null; player.landPrice = 0; player.lands = [];
     player.loot = null; player.auctionSeen = false; player.missionRead = false;
@@ -133,10 +152,10 @@ function startAuction(room) {
       room.auction.offers.push({ playerId: player.id, amount, landIndex, at: Date.now() + crypto.randomInt(1000) });
     }
   });
-  setPhase(room, 'auction', TEST_FAST ? .15 : 30, 'أمامكم 30 ثانية لتوزيع عروضكم على الأراضي الست');
+  setPhase(room, 'auction', TEST_FAST ? .65 : 30, 'أمامكم 30 ثانية لتوزيع عروضكم على الأراضي');
 }
 function grantLand(room, player, landIndex, amount) {
-  const land = lands[landIndex];
+  const land = room.auction.lands[landIndex];
   const loot = { oil: 3 + crypto.randomInt(8), gas: 2 + crypto.randomInt(6), gold: 1 + crypto.randomInt(4), iron: 2 + crypto.randomInt(7) };
   player.land = land.name; player.landIndex = landIndex; player.landPrice += amount;
   player.lands.push({ name: land.name, landIndex, amount, loot });
@@ -151,11 +170,17 @@ function finishAuction(room) {
   room.auction.resolved = true;
   room.auction.lands.forEach((_, landIndex) => {
     const bids = room.auction.offers.filter(offer => offer.landIndex === landIndex).sort((a, b) => b.amount - a.amount || a.at - b.at);
-    if (bids.length) grantLand(room, playerById(room, bids[0].playerId), landIndex, bids[0].amount);
-    else room.auction.results.push({ landIndex, land: lands[landIndex].name, skipped: true });
+    if (!bids.length) {
+      room.auction.results.push({ landIndex, land: room.auction.lands[landIndex].name, skipped: true, bids: [] });
+      return;
+    }
+    grantLand(room, playerById(room, bids[0].playerId), landIndex, bids[0].amount);
+    room.auction.results.at(-1).bids = bids.map(bid => ({
+      playerId: bid.playerId, name: playerById(room, bid.playerId).name, amount: bid.amount
+    }));
   });
   room.players.forEach(player => { player.auctionSeen = !!player.bot; });
-  setPhase(room, 'auctionResult', 60, 'كُشفت نتائج المزاد والموارد؛ اضغط «شاهدت النتائج» بعد مراجعتها');
+  setPhase(room, 'auctionResult', 0, 'كُشفت نتائج المزاد والموارد؛ اضغط «شاهدت النتائج» بعد مراجعتها');
 }
 function startMission(room) {
   room.players.forEach(player => { player.missionRead = !!player.bot; });
@@ -192,11 +217,43 @@ function finishChallenge(room) {
   room.players.forEach(player => { player.phaseDone=!!player.bot; });
   setPhase(room,'challengeResult',0,'ظهرت نتائج تحدي الميناء؛ اضغط «جاهز» بعد مشاهدة ترتيبك');
 }
-function pickQuestion(room,level){let pool=(QUESTION_BANK[level]||[]).filter(q=>!room.usedQuestionIds.includes(q.id));if(!pool.length){room.usedQuestionIds=room.usedQuestionIds.filter(id=>!(QUESTION_BANK[level]||[]).some(q=>q.id===id));pool=QUESTION_BANK[level]||[]}const q=pool[crypto.randomInt(pool.length)];room.usedQuestionIds.push(q.id);return q}
-function startQuestions(room){
-  room.players.forEach(player=>{player.question=null;player.questionDone=false;player.questionCorrect=false;player.questionReward=0;player.phaseDone=false});
-  room.players.filter(player=>player.bot).forEach(player=>{const levels=['easy','medium','hard'],level=levels[crypto.randomInt(3)],q=pickQuestion(room,level),correct=Math.random()<(level==='easy'?.82:level==='medium'?.67:.5);player.question={...q,level};player.questionDone=true;player.questionCorrect=correct;player.questionReward=correct?({easy:1000,medium:3000,hard:5000}[level]):0;player.cash+=player.questionReward;if(correct)player.challengeWins++});
-  setPhase(room,'questions',60,'اختر سؤالًا سهلًا أو متوسطًا أو صعبًا وأجب قبل انتهاء الوقت');
+function availableQuestions(room, level) {
+  return QUESTION_BANK[level].filter(question => !room.usedQuestionIds.has(question.id) && !room.questionHistory.has(question.id));
+}
+function pickQuestion(room, level) {
+  const pool = availableQuestions(room, level);
+  if (!pool.length) return null;
+  const question = pool[crypto.randomInt(pool.length)];
+  room.usedQuestionIds.add(question.id);
+  return { ...question, level };
+}
+function startQuestions(room) {
+  room.players.forEach(player => {
+    player.question = null; player.questionDone = false; player.questionCorrect = false;
+    player.questionReward = 0; player.phaseDone = false;
+  });
+  for (const player of room.players.filter(item => item.bot)) {
+    const levels = questionLevels.filter(level => availableQuestions(room, level).length);
+    if (!levels.length) break;
+    const level = levels[crypto.randomInt(levels.length)];
+    player.question = pickQuestion(room, level);
+    player.questionDone = true;
+    player.questionCorrect = Math.random() < ({ easy: .82, medium: .67, hard: .5 }[level]);
+    if (player.questionCorrect) {
+      player.questionReward = questionRewards[level];
+      player.cash += player.questionReward;
+      player.challengeWins++;
+      checkMission(room, player);
+    }
+  }
+  setPhase(room, 'questions', 60, 'اختر مستوى وأجب قبل انتهاء الوقت');
+  settleUnavailableQuestions(room);
+}
+function settleUnavailableQuestions(room) {
+  if (!questionLevels.some(level => availableQuestions(room, level).length)) {
+    for (const player of room.players) if (!player.question) player.questionDone = true;
+  }
+  if (all(room, player => player.questionDone)) finishQuestions(room);
 }
 function finishQuestions(room){room.players.forEach(player=>{if(!player.questionDone)player.questionDone=true;player.phaseDone=!!player.bot});setPhase(room,'questionResult',0,'ظهرت نتائج جولة الأسئلة؛ اضغط «جاهز» بعد مراجعة نتيجتك')}
 function startMarket(room) {
@@ -217,8 +274,21 @@ function startNews(room) {
     room.stockPrices[key] = Math.max(100, Math.round(room.stockPrices[key] * (1 + change / 100)));
     room.prices[key] = Math.max(350, Math.round(room.prices[key] * (1 + change / 180)));
   }
+  const articles = new Set(room.news);
   const biggest = [...resources].sort((a, b) => Math.abs(room.lastChanges[b]) - Math.abs(room.lastChanges[a]))[0];
-  room.news.push(`سهم ${resourceNames[biggest]} هو الأكثر حركة؛ ${room.lastChanges[biggest] >= 0 ? 'ارتفع' : 'انخفض'} بنسبة ${Math.abs(room.lastChanges[biggest]).toFixed(1)}%.`);
+  const shift = room.lastChanges[biggest];
+  const strongest = shift === 0 ? 'استقرت أسعار الأسهم في هذه الجولة.' :
+    `سهم ${resourceNames[biggest]} الأكثر حركة، ${shift > 0 ? 'ارتفع' : 'انخفض'} ${Math.abs(shift).toFixed(1)}%.`;
+  const sold = room.auction.results.filter(land => !land.skipped);
+  const highest = [...sold].sort((a, b) => b.amount - a.amount)[0];
+  const deals = room.trades.filter(trade => trade.status === 'accepted').length;
+  room.news = [
+    strongest,
+    `رسا المزاد على ${sold.length} من أصل ${room.auction.lands.length} أراضٍ.`,
+    ...(highest ? [`أعلى عرض فائز كان ${highest.amount} ريال على ${highest.land}.`] : []),
+    deals ? `نفّذ القباطنة ${deals} من صفقات المقايضة في السوق.` : 'أُغلق السوق دون مقايضات مكتملة.',
+    ...[...articles].slice(-10)
+  ];
   room.players.forEach(player => { player.phaseDone = !!player.bot; });
   setPhase(room, 'news', 0, 'اقرأ نشرة أرض النفط ثم اضغط «جاهز للجولة التالية»');
 }
@@ -230,7 +300,7 @@ function nextRound(room) {
     player.readyAt = null; player.phaseDone = false; player.missionRead = false;
   });
   if ((room.round - 1) % 2 === 0) assignMissions(room);
-  announce(room,'auction','جولة المزاد','ست أراضٍ جديدة وعروض سرية لمدة 30 ثانية');
+  announce(room,'auction','جولة المزاد','أراضٍ بعدد القباطنة زائد أرضين وعروض سرية لمدة 30 ثانية');
 }
 
 function isShipComplete(player) {
@@ -238,38 +308,30 @@ function isShipComplete(player) {
   return resources.every(key => player.res[key] >= player.shipNeed[key]);
 }
 function checkReady(player) { if (isShipComplete(player) && !player.readyAt) player.readyAt = Date.now(); }
+function addReward(player, reward) {
+  player.rewards.push({ id: uid(), ...reward });
+  if (player.rewards.length > 30) player.rewards.shift();
+}
 function openMysteryBox(room, player, source = 'السوق') {
-  const roll = crypto.randomInt(100);
-  let result;
-  if (roll < 18) result = { type: 'empty', text: 'الصندوق فارغ… الحظ لم يحالفك هذه المرة!' };
-  else if (roll < 38) { player.cash += 1500; result = { type: 'cash', text: 'وجدت 1,500 ريال داخل الصندوق!' }; }
-  else if (roll < 58) { player.res.oil += 7; result = { type: 'oil', text: 'وجدت 7 براميل نفط!' }; }
-  else if (roll < 75) { player.res.gas += 5; result = { type: 'gas', text: 'وجدت 5 وحدات غاز!' }; }
-  else if (roll < 90) { player.res.iron += 5; result = { type: 'iron', text: 'وجدت 5 وحدات حديد!' }; }
-  else { player.res.gold += 5; result = { type: 'gold', text: 'الجائزة الكبرى: 5 قطع ذهب!' }; }
-  player.lastBox = { ...result, source, at: Date.now() };
-  room.news.push(source === 'المهمة السرية' ? 'فاز أحد القباطنة بصندوق عشوائي بعد إنجاز مهمة سرية.' : 'خاطر أحد القباطنة واشترى صندوقًا عشوائيًا من السوق.');
+  let roll = crypto.randomInt(100);
+  const prize = boxPrizes.find(item => (roll -= item.weight) < 0);
+  if (prize.amount) player.res[prize.type] += prize.amount;
+  player.lastBox = { type: prize.type, text: prize.text, amount: prize.amount, source, at: Date.now() };
+  addReward(player, { kind: 'box', ...player.lastBox });
+  room.news.push(source === 'السوق' ? 'فتح أحد القباطنة صندوقًا عشوائيًا من السوق.' : `فُتح صندوق مكافأة من ${source}.`);
   checkReady(player);
-  return result;
 }
 function checkMission(room, player) {
-  if (!player.mission || player.missionDone) return;
-  const done = {
-    scholar: player.challengeWins >= 1, broker: player.deals >= 2,
-    oilKing: player.res.oil >= 18,
-    investor: Object.values(player.stocks).reduce((sum, value) => sum + value, 0) >= 5
-  }[player.mission.id];
-  if (!done) return;
+  const mission = player.mission;
+  if (!mission || player.missionDone || !mission.done(player)) return;
   player.missionDone = true;
-  if (player.mission.id === 'scholar') { player.cash += 2500; player.res.gold += 2; }
-  if (player.mission.id === 'broker') { player.cash += 3000; player.res.gas += 2; }
-  if (player.mission.id === 'oilKing') { player.cash += 2500; player.res.iron += 3; }
-  if (player.mission.id === 'investor') { player.cash += 3000; player.res.oil += 2; }
+  player.cash += mission.cash;
+  for (const [key, amount] of Object.entries(mission.cargo)) player.res[key] += amount;
+  addReward(player, { kind: 'mission', title: mission.title, cash: mission.cash, cargo: mission.cargo });
+  room.news.push('أنجز أحد القباطنة مهمة سرية وأضاف مكافأتها إلى حمولته.');
   openMysteryBox(room, player, 'المهمة السرية');
-  room.news.push('أنجز أحد القباطنة مهمة سرية وحصل على مكافأة كبيرة.');
   checkReady(player);
 }
-
 function keepBotsReady(room) {
   for (const player of room.players.filter(item => item.bot)) {
     if (room.phase === 'ship' && !player.ship) assignShip(room, player, ships[crypto.randomInt(ships.length)].id);
@@ -283,7 +345,7 @@ function keepBotsReady(room) {
     }
     if (['challengeResult','questionResult','market','stocks','news'].includes(room.phase)) player.phaseDone = true;
   }
-  if (room.phase === 'ship' && all(room, player => !!player.ship)) return announce(room,'auction','جولة المزاد','ست أراضٍ جديدة وعروض سرية لمدة 30 ثانية');
+  if (room.phase === 'ship' && all(room, player => !!player.ship)) return announce(room,'auction','جولة المزاد','أراضٍ بعدد القباطنة زائد أرضين وعروض سرية لمدة 30 ثانية');
   if (room.phase === 'auctionResult' && all(room, player => player.auctionSeen)) return announce(room,'mission','جولة المهمة السرية','اقرأ مهمتك جيدًا ثم أعلن جاهزيتك');
   if (room.phase === 'mission' && all(room, player => player.missionRead)) return announce(room,'activity',room.activityMode==='questions'?'جولة الأسئلة':'جولة تحدي الميناء',room.activityMode==='questions'?'اختر مستوى السؤال واربح حتى 5,000 ريال':'استعد للعبة قصيرة تجمع السرعة والدقة');
   if (room.phase === 'challenge' && all(room, player => player.challengeAnswer !== null)) return finishChallenge(room);
@@ -322,13 +384,15 @@ function view(room, accessToken) {
   const player = room.players.find(item => item.token === accessToken);
   const me = player ? {
     id: player.id, name: player.name, cash: player.cash, res: player.res, stocks: player.stocks,
-    ship: player.ship, mission: ['ship', 'auction'].includes(room.phase) ? null : player.mission,
+    ship: player.ship, mission: player.mission ? {
+      title: player.mission.title, text: player.mission.text, cash: player.mission.cash, cargo: player.mission.cargo
+    } : null,
     missionDone: player.missionDone, missionRead: player.missionRead,
     loot: player.loot, land: player.land, lands: player.lands, landPrice: player.landPrice, auctionSeen: player.auctionSeen,
-    shipComplete: isShipComplete(player), lastBox: player.lastBox,
+    shipComplete: isShipComplete(player), lastBox: player.lastBox, rewards: player.rewards,
     challengeDone: player.challengeAnswer !== null, challengeSuccess: player.challengeSuccess,
     challengeTime: player.challengeTime, challengeReward: player.challengeReward, challengeRank: player.challengeRank,
-    question:player.question,questionDone:player.questionDone,questionCorrect:player.questionCorrect,questionReward:player.questionReward,
+    question: player.question && { ...player.question, c: player.questionDone ? player.question.c : undefined },questionDone:player.questionDone,questionCorrect:player.questionCorrect,questionReward:player.questionReward,
     stageDone: player.phaseDone,
     incomingTrades: room.trades.filter(trade => trade.to === player.id && trade.status === 'pending'),
     outgoingTrades: room.trades.filter(trade => trade.from === player.id && trade.status === 'pending')
@@ -349,8 +413,11 @@ function view(room, accessToken) {
     code: room.code, host, phase: room.phase, round: room.round, deadline: room.deadline, activityMode:room.activityMode, interlude:room.interlude,
     message: room.message, players: room.players.map(publicPlayer), prices: room.prices,
     stockPrices: room.stockPrices, lastChanges: room.lastChanges, ships: shipOptions(room), difficulty: room.difficulty, auction,
-    challenge: room.challenge ? { ...room.challenge } : null, usedQuestionIds:room.usedQuestionIds,
-    news: room.news.slice(-8), winner: room.winner, finalStandings, me,
+    challenge: room.challenge ? { ...room.challenge } : null,
+    usedQuestionIds: [...room.usedQuestionIds],
+    questionLevels: room.phase === 'questions' ? questionLevels.filter(level => availableQuestions(room, level).length) : [],
+    boxPrice: BOX_PRICE, boxPrizes: boxPrizes.map(({ type, text }) => ({ type, text })),
+    news: room.phase === 'news' ? room.news : room.news.slice(-8), winner: room.winner, finalStandings, me,
   };
 }
 
@@ -368,6 +435,11 @@ function requirePlayer(room, accessToken) {
   if (!player) throw Object.assign(Error('رمز اللاعب غير صحيح'), { status: 403 });
   return player;
 }
+function tradeBalance(player, key) { return key === 'cash' ? player.cash : player.res[key]; }
+function changeTradeBalance(player, key, amount) {
+  if (key === 'cash') player.cash += amount;
+  else player.res[key] += amount;
+}
 function ensureResource(key) { if (!resources.includes(key)) throw Object.assign(Error('المورد غير صحيح'), { status: 400 }); }
 
 async function gameApi(req, res) {
@@ -376,7 +448,7 @@ async function gameApi(req, res) {
   if (action === 'create') {
     const name = clean(body.name);
     if (!name) return send(res, 400, { error: 'اكتب اسم القبطان' });
-    const room = createRoom();
+    const room = createRoom(body.usedQuestionIds);
     room.activityMode=body.mode==='questions'?'questions':'challenge';
     const creator = newPlayer(name);
     room.hostToken = creator.token;
@@ -384,7 +456,7 @@ async function gameApi(req, res) {
     return send(res, 201, { code: room.code, token: creator.token, state: view(room, creator.token) });
   }
   if (action === 'demo') {
-    const room = createRoom();
+    const room = createRoom(body.usedQuestionIds);
     room.difficulty = body.difficulty === 'hard' ? 'hard' : 'easy';
     room.activityMode = body.mode === 'questions' ? 'questions' : 'challenge';
     const human = newPlayer('القبطان التجريبي');
@@ -415,6 +487,7 @@ async function gameApi(req, res) {
   if (action === 'start') {
     if (!host) return send(res, 403, { error: 'البدء للمضيف فقط' });
     if (room.players.length < 2) return send(res, 400, { error: 'يلزم قبطانان على الأقل' });
+    if (room.phase !== 'lobby') return send(res, 409, { error: 'بدأت اللعبة بالفعل' });
     startGame(room);
     return send(res, 200, view(room, accessToken));
   }
@@ -438,18 +511,23 @@ async function gameApi(req, res) {
   if (action === 'chooseShip') {
     if (room.phase !== 'ship' || player.ship || !ships.some(ship => ship.id === body.ship)) return send(res, 409, { error: 'اختيار الباخرة غير متاح' });
     assignShip(room, player, body.ship);
-    if (all(room, item => !!item.ship)) announce(room,'auction','جولة المزاد','ست أراضٍ جديدة وعروض سرية لمدة 30 ثانية');
+    if (all(room, item => !!item.ship)) announce(room,'auction','جولة المزاد','أراضٍ بعدد القباطنة زائد أرضين وعروض سرية لمدة 30 ثانية');
   } else if (action === 'bid') {
-    if (room.phase !== 'auction') return send(res, 409, { error: 'المزاد مغلق الآن' });
-    const landIndex = Math.floor(Number(body.landIndex));
-    if (landIndex < 0 || landIndex >= room.auction.lands.length) return send(res, 400, { error: 'اختر أرضًا صحيحة' });
-    if (room.auction.offers.some(offer => offer.playerId === player.id && offer.landIndex === landIndex)) return send(res, 409, { error: 'أكدت عرضك على هذه الأرض بالفعل' });
-    if (room.auction.offers.filter(offer => offer.playerId === player.id).length >= 2) return send(res, 409, { error: 'الحد الأعلى عرضان على أرضين فقط في كل مزاد' });
-    const amount = Math.floor(Number(body.amount));
-    if (amount < 200 || amount % 200 !== 0 || amount > player.cash) return send(res, 400, { error: 'العرض يبدأ من 200 ريال ويكون بمضاعفات 200 ويجب أن يغطيه رصيدك' });
-    player.cash -= amount;
-    const bid = { playerId: player.id, amount, landIndex, at: Date.now() };
-    room.auction.offers.push(bid);
+    if (room.phase !== 'auction' || (body.round !== undefined && body.round !== room.round)) return send(res, 409, { error: 'المزاد مغلق الآن' });
+    const { landIndex, amount } = body;
+    if (!Number.isInteger(landIndex) || !room.auction.lands[landIndex]) return send(res, 400, { error: 'اختر أرضًا صحيحة' });
+    const playerBids = room.auction.offers.filter(offer => offer.playerId === player.id);
+    const previous = playerBids.find(offer => offer.landIndex === landIndex);
+    if (!previous && playerBids.length >= 2) return send(res, 409, { error: 'الحد الأعلى عرضان على أرضين فقط في كل مزاد' });
+    if (!Number.isSafeInteger(amount) || amount < 200) return send(res, 400, { error: 'اكتب مبلغًا صحيحًا يبدأ من 200 ريال' });
+    const increase = amount - (previous?.amount ?? 0);
+    if (increase < 0) return send(res, 409, { error: 'يمكنك رفع عرضك الحالي فقط' });
+    if (increase > player.cash) return send(res, 400, { error: 'رصيدك لا يغطي المبلغ' });
+    if (increase > 0) {
+      player.cash -= increase;
+      if (previous) Object.assign(previous, { amount, at: Date.now() });
+      else room.auction.offers.push({ playerId: player.id, amount, landIndex, at: Date.now() });
+    }
     room.message = 'المزاد السري مستمر؛ تُحسم الأراضي عند انتهاء العداد';
   } else if (action === 'auctionSeen') {
     if (room.phase !== 'auctionResult') return send(res, 409, { error: 'نتائج المزاد غير متاحة الآن' });
@@ -467,11 +545,17 @@ async function gameApi(req, res) {
     if(all(room,item=>item.challengeAnswer!==null)) finishChallenge(room);
   } else if(action==='chooseQuestion'){
     if(room.phase!=='questions'||player.questionDone||player.question)return send(res,409,{error:'اختيار السؤال غير متاح'});
-    const level=['easy','medium','hard'].includes(body.level)?body.level:null;if(!level)return send(res,400,{error:'اختر مستوى صحيحًا'});
-    player.question={...pickQuestion(room,level),level};
+    const level = body.level;
+    if (!questionLevels.includes(level)) return send(res, 400, { error: 'اختر مستوى صحيحًا' });
+    const question = pickQuestion(room, level);
+    if (!question) return send(res, 409, { error: 'انتهت الأسئلة الجديدة لهذا المستوى. اختر مستوى متاحًا.' });
+    player.question = question;
+    settleUnavailableQuestions(room);
   } else if(action==='answerQuestion'){
     if(room.phase!=='questions'||player.questionDone||!player.question)return send(res,409,{error:'الإجابة غير متاحة'});
-    const choice=Math.floor(Number(body.choice)),correct=choice===player.question.c,reward={easy:1000,medium:3000,hard:5000}[player.question.level];
+    const { choice } = body;
+    if (!Number.isInteger(choice) || choice < 0 || choice >= player.question.a.length) return send(res, 400, { error: 'اختر إجابة من الخيارات' });
+    const correct = choice === player.question.c, reward = questionRewards[player.question.level];
     player.questionDone=true;player.questionCorrect=correct;player.questionReward=correct?reward:0;if(correct){player.cash+=reward;player.challengeWins++;checkMission(room,player)}
     if(all(room,item=>item.questionDone))finishQuestions(room);
   } else if (action === 'readyPhase') {
@@ -489,7 +573,8 @@ async function gameApi(req, res) {
   } else if (action === 'marketOrder') {
     if (room.phase !== 'market' || player.phaseDone) return send(res, 409, { error: 'أنهيت دورك في السوق' });
     const key = String(body.resource); ensureResource(key);
-    const quantity = Math.max(1, Math.min(99, Math.floor(Number(body.quantity))));
+    const quantity = Number(body.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return send(res, 400, { error: 'اختر كمية بين 1 و99' });
     const side = body.side === 'sell' ? 'sell' : 'buy';
     const unit = side === 'buy' ? room.prices[key] : Math.floor(room.prices[key] * .78);
     if (side === 'buy') {
@@ -503,17 +588,21 @@ async function gameApi(req, res) {
     checkMission(room, player); checkReady(player);
   } else if (action === 'buyBox') {
     if (room.phase !== 'market' || player.phaseDone) return send(res, 409, { error: 'الصندوق متاح في السوق فقط' });
-    if (player.cash < 2000) return send(res, 400, { error: 'تحتاج إلى 2,000 ريال لشراء الصندوق' });
-    player.cash -= 2000;
+    if (player.cash < BOX_PRICE) return send(res, 400, { error: 'تحتاج إلى 3,000 ريال لشراء الصندوق' });
+    player.cash -= BOX_PRICE;
     openMysteryBox(room, player, 'السوق');
+    checkMission(room, player);
   } else if (action === 'createTrade') {
     if (room.phase !== 'market' || player.phaseDone) return send(res, 409, { error: 'المقايضة مغلقة لك' });
     const target = playerById(room, String(body.to));
     const give = String(body.give), want = String(body.want);
-    const giveQty = Math.max(1, Math.floor(Number(body.giveQty))), wantQty = Math.max(1, Math.floor(Number(body.wantQty)));
-    ensureResource(give); ensureResource(want);
+    const { giveQty, wantQty } = body;
+    if (![give, want].every(key => key === 'cash' || resources.includes(key)) ||
+        ![giveQty, wantQty].every(amount => Number.isSafeInteger(amount) && amount > 0)) {
+      return send(res, 400, { error: 'اختر موردًا أو مبلغًا صحيحًا للمقايضة' });
+    }
     if (!target || target.id === player.id || target.phaseDone || give === want) return send(res, 400, { error: 'العرض غير صحيح' });
-    if (player.res[give] < giveQty) return send(res, 400, { error: 'لا تملك الكمية المعروضة' });
+    if (tradeBalance(player, give) < giveQty) return send(res, 400, { error: 'لا تملك الكمية المعروضة' });
     room.trades.push({ id: uid(), from: player.id, fromName: player.name, to: target.id, give, giveQty, want, wantQty, status: 'pending', createdAt: Date.now() });
   } else if (action === 'respondTrade') {
     if (room.phase !== 'market' || player.phaseDone) return send(res, 409, { error: 'المقايضة مغلقة لك' });
@@ -521,16 +610,21 @@ async function gameApi(req, res) {
     if (!trade) return send(res, 404, { error: 'العرض غير موجود' });
     if (body.accept) {
       const sender = playerById(room, trade.from);
-      if (!sender || sender.res[trade.give] < trade.giveQty || player.res[trade.want] < trade.wantQty) return send(res, 409, { error: 'تغيرت الموارد وتعذر تنفيذ الصفقة' });
-      sender.res[trade.give] -= trade.giveQty; player.res[trade.give] += trade.giveQty;
-      player.res[trade.want] -= trade.wantQty; sender.res[trade.want] += trade.wantQty;
+      if (!sender || sender.phaseDone || tradeBalance(sender, trade.give) < trade.giveQty || tradeBalance(player, trade.want) < trade.wantQty) {
+        return send(res, 409, { error: 'لم تعد الموارد أو الأرصدة كافية لتنفيذ الصفقة' });
+      }
+      changeTradeBalance(sender, trade.give, -trade.giveQty);
+      changeTradeBalance(player, trade.give, trade.giveQty);
+      changeTradeBalance(player, trade.want, -trade.wantQty);
+      changeTradeBalance(sender, trade.want, trade.wantQty);
       sender.deals++; player.deals++; trade.status = 'accepted'; room.news.push('تمت صفقة سرية بين قبطانين.');
       checkMission(room, sender); checkMission(room, player); checkReady(sender); checkReady(player);
     } else trade.status = 'rejected';
   } else if (action === 'stockOrder') {
     if (room.phase !== 'stocks' || player.phaseDone) return send(res, 409, { error: 'أنهيت دورك في البورصة' });
     const key = String(body.resource); ensureResource(key);
-    const quantity = Math.max(1, Math.min(99, Math.floor(Number(body.quantity))));
+    const quantity = Number(body.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return send(res, 400, { error: 'اختر كمية بين 1 و99' });
     const side = body.side === 'sell' ? 'sell' : 'buy';
     const total = room.stockPrices[key] * quantity;
     if (side === 'buy') {
