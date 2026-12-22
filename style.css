@@ -208,3 +208,5 @@ dialog.overlay .modal {
 @media (prefers-reduced-motion: reduce) {
   .box-carousel > div, .reward-emblem, .oil-bulletin .breaking { animation: none; }
 }
+
+.bot-mode-options .home-action { text-decoration: none; }
