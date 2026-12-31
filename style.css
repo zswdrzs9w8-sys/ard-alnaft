@@ -210,3 +210,22 @@ dialog.overlay .modal {
 }
 
 .bot-mode-options .home-action { text-decoration: none; }
+
+.oil-sound-control {
+  position:fixed;
+  inset-inline-end: max(.7rem, env(safe-area-inset-left));
+  inset-block-end:max(.7rem, env(safe-area-inset-bottom));
+  z-index:8;
+  min-height:44px;
+  padding:.45rem .85rem;
+  border:1px solid #607f81;
+  border-radius:10px;
+  background:#0d2229;
+  color:#fff1cb;
+  font:inherit;
+  font-size:.85rem;
+  cursor:pointer;
+}
+.oil-sound-control:focus-visible { outline:2px solid #eaca7d; outline-offset:3px; }
+body:has(.oil-sound-control) .online-screen { padding-bottom:3.65rem; }
+.quiz-card h2, .answer-reveal h1 { text-wrap:balance; }

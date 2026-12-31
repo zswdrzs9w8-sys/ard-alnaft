@@ -1,4 +1,6 @@
 const $ = selector => document.querySelector(selector), app = $('#app');
+const oilSound = createGameSound('oil-land-sound');
+let audioPhase='', audioSecond='', audioAnswer='';
 const R = { oil:{n:'النفط',i:'🛢️'}, gas:{n:'الغاز',i:'🔥'}, gold:{n:'الذهب',i:'🪙'}, iron:{n:'الحديد',i:'⚙️'} };
 const PHASES = { lobby:'اللوبي', ship:'اختيار الباخرة',interlude:'المرحلة القادمة', auction:'مزاد الأراضي', auctionResult:'نتائج المزاد', mission:'المهمة السرية', challenge:'تحدي الميناء', challengeResult:'نتائج التحدي',questions:'جولة الأسئلة',questionResult:'نتائج الأسئلة', market:'السوق والمقايضات', stocks:'سوق الأسهم', news:'نشرة الأخبار', finished:'النتيجة' };
 const INTRO = [
@@ -132,6 +134,10 @@ function updateClock() {
   const element = $('#globalClock');
   if (!element || !state) return;
   const left = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
+  if (state.deadline && left>0 && left<=3 && audioSecond!==state.deadline+':'+left) {
+    audioSecond=state.deadline+':'+left;
+    oilSound.play('tick');
+  }
   const minutes = String(Math.floor(left / 60)).padStart(2, '0');
   const seconds = String(left % 60).padStart(2, '0');
   for (const clock of [element, $('#modalClock')].filter(Boolean)) {
@@ -161,7 +167,16 @@ function waitingCard(title,text){return `<section class="reveal wait-card"><div 
 function modeSetting(){return `<section class="difficulty-setting activity-setting"><div><span class="step">نوع الجولة الوسطية</span><h3>تحديات أم أسئلة؟</h3></div><button class="difficulty-option ${state.activityMode==='challenge'?'selected':''}" onclick="setActivityMode('challenge')"><i>🎮</i><span><b>تحديات</b><small>ثلاث ألعاب جديدة</small></span></button><button class="difficulty-option ${state.activityMode==='questions'?'selected':''}" onclick="setActivityMode('questions')"><i>❓</i><span><b>أسئلة</b><small>سهل ووسط وصعب</small></span></button></section>`}
 
 function render() {
-  if (!state) return home();
+  if (!state) { audioPhase=''; audioAnswer=''; return home(); }
+  const phaseKey=state.code+':'+state.round+':'+state.phase;
+  const answerKey=state.me?.questionDone&&state.me.question?.id;
+  if (answerKey && answerKey!==audioAnswer) oilSound.play(state.me.questionCorrect?'success':'miss');
+  audioAnswer=answerKey||'';
+  if (phaseKey!==audioPhase) {
+    const cue={auction:'open',auctionResult:'reveal',mission:'open',questions:'open',market:'lock',news:'reveal',finished:'win'}[state.phase];
+    if(cue)oilSound.play(cue);
+    audioPhase=phaseKey;
+  }
   if (state.phase === 'auction' && $('#liveAuction')?.dataset.auctionRound === String(state.round)) {
     syncAuctionFields();
   } else {
@@ -234,7 +249,7 @@ function showCargoItem(){const game=challengeLocal.game;if(challengeLocal.index>
 function sendCargo(target){if(target===challengeLocal.game.items[challengeLocal.index])challengeLocal.correct++;challengeLocal.index++;showCargoItem()}
 const theftIcons={مرساة:'⚓', 'برميل نفط':'🛢️',خوذة:'⛑️',بوصلة:'🧭',حبل:'🪢',فانوس:'🏮',صندوق:'📦',مفتاح:'🔑','عجلة قيادة':'☸️',منظار:'🔭',سمكة:'🐟',قارورة:'🧪'};
 function showTheftScene(missing){const game=challengeLocal.game,items=game.scene.filter(x=>!missing||x!==game.missing);$('#miniGame').innerHTML=`<div class="theft-scene ${missing?'after':''}">${items.map((x,i)=>`<span style="--n:${i}">${theftIcons[x]}<small>${x}</small></span>`).join('')}</div>${missing?`<h4>تمت سرقة شيء… ما هو؟</h4><div class="theft-answer"><input id="stolenItem" class="input" placeholder="اكتب الشيء المسروق"><button class="btn" onclick="answerTheft()">اعتماد الإجابة</button></div>`:'<div class="memory-countdown">احفظ المشهد جيدًا — سيختفي بعد 10 ثوانٍ</div>'}`;if(!missing)setTimeout(()=>{if(challengeLocal&&!challengeLocal.done)showTheftScene(true)},10000)}
-function answerTheft(){const norm=s=>String(s||'').trim().replace(/^ال/,'').replace(/ة/g,'ه'),given=norm($('#stolenItem')?.value),answer=norm(challengeLocal.game.missing);completeMini(given===answer||given.includes(answer)||answer.includes(given))}
+function answerTheft(){const norm=s=>String(s||'').trim().replace(/^ال/,'').replace(/ة/g,'ه'),given=norm($('#stolenItem')?.value),answer=norm(challengeLocal.game.missing);if(!given)return toast('اكتب اسم الشيء المفقود أولًا');completeMini(given===answer||given.includes(answer))}
 async function completeMini(success){if(!challengeLocal||challengeLocal.done)return;challengeLocal.done=true;const duration=Date.now()-challengeLocal.started;try{state=await api('submitChallenge',{success,duration});render()}catch(error){toast(error.message)}}
 function challengeResult(){const success=state.me.challengeSuccess,rank=state.me.challengeRank,reward=state.me.challengeReward;const title=success?(rank<=3?`المركز ${rank}`:'نجحت في التحدي'):'لم توفّق في التحدي';shell(`<section class="answer-reveal ${success?'correct':'wrong'}"><div class="answer-burst"></div><div class="answer-symbol">${success?(rank===1?'🥇':rank===2?'🥈':rank===3?'🥉':'✓'):'×'}</div><span class="step">نتيجة تحدي الميناء</span><h1>${title}</h1><p>${success?`حصلت على <b>${fmt(reward)} ريال</b>${rank<=3?' وصندوق عشوائي':''}.`:'لم تحصل على جائزة هذه الجولة.'}</p>${playerList()}${state.me.stageDone?'<p class="muted">أنت جاهز — ننتظر بقية القباطنة.</p>':'<button class="btn" onclick="readyPhase()">جاهز للمتابعة</button>'}</section>`)}
 function levelDisabled(level) {
@@ -384,6 +399,7 @@ function showNextReward() {
   if (!reward) return;
   currentReward = reward.id;
   if (reward.kind === 'mission') {
+    oilSound.play('success');
     openModal(`<div class="oil-reward-screen"><span class="reward-emblem" aria-hidden="true">✓</span><h2>تم إنجاز المهمة</h2>
       <p>${esc(reward.title)}</p><strong>تمت إضافة ${fmt(reward.cash)} ريال إلى رصيدك</strong>
       <p>${Object.entries(reward.cargo).map(([key, amount]) => `${R[key].i} ${fmt(amount)} ${R[key].n}`).join(' · ')}</p>
@@ -392,6 +408,7 @@ function showNextReward() {
   }
   const prizes = state.boxPrizes;
   const winner = prizes.find(prize => prize.type === reward.type);
+  oilSound.play('open');
   const wheel = [...prizes, ...prizes, winner, ...prizes].map((prize, index) =>
     `<span ${index === prizes.length * 2 ? 'id="boxWinner"' : ''}>${R[prize.type]?.i || '◇'} ${esc(prize.text)}</span>`
   ).join('');
@@ -405,6 +422,7 @@ function showNextReward() {
   rewardTimer = setTimeout(() => {
     const reveal = $('#boxReveal');
     if (!reveal) return;
+    oilSound.play(reward.type==='empty'?'miss':'reveal');
     track.classList.add('box-stopped');
     slot.classList.add('box-winner');
     reveal.innerHTML = `<strong>${reward.type === 'empty' ? 'الصندوق فارغ' : 'حصلت على '+esc(reward.text)}</strong>

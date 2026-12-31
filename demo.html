@@ -8,13 +8,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=19">
+  <link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
   <div class="demo-ribbon">وضع تجريبي ضد البوتات — منفصل عن اللعب الجماعي</div>
   <div id="app"></div>
+  <button class="oil-sound-control" type="button" data-game-sound>كتم الصوت</button>
   <div id="toast" class="toast"></div>
   <dialog id="modal" class="overlay" onclick="if(event.target===this)closeModal()"></dialog>
-  <script src="client.js?v=19"></script>
+  <script src="sound.js?v=1"></script>
+  <script src="client.js?v=21"></script>
 </body>
 </html>
